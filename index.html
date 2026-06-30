@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>인간 말종 유발 인성맵 완전판 (STAGE 1-10)</title>
+    <style>
+        body { margin: 0; background: #111; display: flex; justify-content: center; align-items: center; height: 100vh; color: white; font-family: sans-serif; flex-direction: column; }
+        canvas { border: 4px solid #fff; background: #1a1a2e; }
+        #info { margin-top: 10px; font-size: 18px; font-weight: bold; letter-spacing: 1px; }
+        #status { font-size: 14px; color: #ff3366; margin-top: 5px; min-height: 20px; }
+    </style>
+</head>
+<body>
+    <div id="info">STAGE: <span id="stage-num">1</span> | DEATH: <span id="death-count">0</span></div>
+    <div id="status"></div>
+    <canvas id="gameCanvas" width="800" height="400"></canvas>
+
+<script>
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+let stage = 1;
+let deaths = 0;
+let keys = {};
+let cameraX = 0;
+let statusText = "";
+
+// 특수 기믹 상태 변수
+let isFlippedControls = false; // 좌우 반전
+let isGravityInverted = false; // 중력 반전
+
+let player = {
+    x: 50, y: 300, width: 24, height: 24,
+    vx: 0, vy: 0, grounded: false, speed: 4, jumpForce: 10,
+    faceRight: true
+};
+
+// 도트 스타일 오브젝트 렌더링
+function drawPlayer(x, y, isRight) {
+    ctx.save();
+    if (isGravityInverted) {
+        ctx.translate(0, y * 2 + 24);
+        ctx.scale(1, -1);
+    }
+    ctx.fillStyle = "#ff3366";
+    ctx.fillRect(x, y, 24, 24);
+    ctx.fillStyle = "#333";
+    ctx.fillRect(x, y + 4, 24, 6);
+    ctx.fillStyle = "#fff";
+    let eyeOffset = isRight ? 14 : 4;
+    ctx.fillRect(x + eyeOffset, y + 5, 4, 4);
+    ctx.fillRect(x + eyeOffset + 4, y + 5, 2, 4);
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x + 8, y + 16); ctx.lineTo(x + 16, y + 16); ctx.stroke();
+    ctx.restore();
+}
+
+function drawSpike(x, y, w, h, direction = 'up') {
+    ctx.fillStyle = "#a3a3a3";
+    ctx.strokeStyle = "#d1d1d1";
+    ctx.lineWidth = 1.5;
+    let spikeWidth = 20;
+    let count = Math.ceil(w / spikeWidth);
+    for(let i=0; i<count; i++) {
+        ctx.beginPath();
+        if (direction === 'up') {
+            ctx.moveTo(x + (i * spikeWidth), y + h);
+            ctx.lineTo(x + (i * spikeWidth) + (spikeWidth / 2), y);
+            ctx.lineTo(x + ((i + 1) * spikeWidth), y + h);
+        } else { // 천장 가시
+            ctx.moveTo(x + (i * spikeWidth), y);
+            ctx.lineTo(x + (i * spikeWidth) + (spikeWidth / 2), y + h);
+            ctx.lineTo(x + ((i + 1) * spikeWidth), y);
+        }
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+}
+
+function drawIceBlock(x, y, w, h) {
+    ctx.fillStyle = "#4ea8de"; ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = "#90e0ef"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + w, y); ctx.stroke();
+}
+
+function drawPortal(x, y, w, h, color = '#00ff66') {
+    let time = Date.now() * 0.005;
+    let gradient = ctx.createRadialGradient(x+w/2, y+h/2, 5, x+w/2, y+h/2, w/2);
+    gradient.addColorStop(0, color);
+    gradient.addColorStop(1, 'transparent');
+    ctx.fillStyle = gradient;
+    ctx.beginPath(); ctx.arc(x+w/2, y+h/2, (w/2) + Math.sin(time)*3, 0, Math.PI*2); ctx.fill();
+}
+
+// 사악한 10단계 맵 데이터 마스터피스
+let mapData = {
+    1: { blocks: [{x: 0, y: 350, w: 200, h: 50}, {x: 200, y: 350, w: 160, h: 50, type: 'fake'}, {x: 480, y: 350, w: 320, h: 50}, {x: 740, y: 270, w: 60, h: 80, type: 'goal'}], hazards: [{x: 200, y: 380, w: 280, h: 20, type: 'lava'}] },
+    2: { blocks: [{x: 0, y: 350, w: 150, h: 50}, {x: 150, y: 350, w: 500, h: 50, type: 'ice'}, {x: 650, y: 350, w: 150, h: 50}, {x: 740, y: 270, w: 60, h: 80, type: 'goal'}], hazards: [{x: 320, y: 320, w: 40, h: 30, type: 'spike'}, {x: 500, y: 320, w: 40, h: 30, type: 'spike'}] },
+    3: { blocks: [{x: 0, y: 350, w: 200, h: 50}, {x: 320, y: 350, w: 100, h: 50, type: 'fake_floor'}, {x: 180, y: 230, w: 60, h: 20, type: 'invisible', revealed: false}, {x: 440, y: 160, w: 100, h: 20}, {x: 700, y: 350, w: 100, h: 50}, {x: 740, y: 270, w: 60, h: 80, type: 'goal'}], hazards: [{x: 200, y: 380, w: 500, h: 20, type: 'lava'}, {x: 350, y: 280, w: 40, h: 70, type: 'fake_goal'}] },
+    4: { blocks: [{x: 0, y: 350, w: 150, h: 50}, {x: 220, y: 350, w: 80, h: 50}, {x: 380, y: 350, w: 80, h: 50}, {x: 540, y: 350, w: 80, h: 50}, {x: 700, y: 350, w: 100, h: 50}, {x: 150, y: 0, w: 550, h: 200}, {x: 740, y: 270, w: 60, h: 80, type: 'goal'}], hazards: [{x: 150, y: 200, w: 550, h: 30, type: 'spike', dir: 'down'}, {x: 0, y: 390, w: 800, h: 10, type: 'lava'}] },
+    5: { blocks: [{x: 0, y: 350, w: 200, h: 50}, {x: 280, y: 280, w: 100, h: 30}, {x: 450, y: 220, w: 100, h: 30}, {x: 620, y: 300, w: 120, h: 30}, {x: 800, y: 350, w: 200, h: 50}, {x: 1100, y: 250, w: 150, h: 30}, {x: 1350, y: 350, w: 200, h: 50}, {x: 1500, y: 270, w: 60, h: 80, type: 'goal'}], hazards: [{x: 0, y: 380, w: 1600, h: 20, type: 'lava'}, {x: 850, y: 320, w: 40, h: 30, type: 'spike'}] },
+    6: { // 6단계: 지형 추적 몹 지대
+        blocks: [{x: 0, y: 350, w: 800, h: 50}, {x: 740, y: 270, w: 60, h: 80, type: 'goal'}],
+        hazards: [{x: 250, y: 320, w: 24, h: 24, type: 'chaser', vx: 2, range: 150, startX: 250}, {x: 500, y: 320, w: 24, h: 24, type: 'chaser', vx: 3, range: 200, startX: 500}]
+    },
+    7: { // 7단계: 중력 반전 지옥 (천장 가시 조심)
+        blocks: [{x: 0, y: 350, w: 150, h: 50}, {x: 150, y: 320, w: 50, h: 30, type: 'gravity_trigger'}, {x: 300, y: 50, w: 200, h: 30}, {x: 600, y: 350, w: 200, h: 50}, {x: 740, y: 270, w: 60, h: 80, type: 'goal'}],
+        hazards: [{x: 200, y: 380, w: 400, h: 20, type: 'lava'}, {x: 300, y: 80, w: 200, h: 30, type: 'spike', dir: 'up'}, {x: 500, y: 0, w: 300, h: 30, type: 'spike', dir: 'down'}]
+    },
+    8: { // 8단계: 움직이는 발판 (3초 뒤 폭파)
+        blocks: [{x: 0, y: 350, w: 120, h: 50}, {x: 200, y: 300, w: 100, h: 20, type: 'timed_bridge', timer: 180}, {x: 400, y: 250, w: 100, h: 20, type: 'timed_bridge', timer: 180}, {x: 650, y: 350, w: 150, h: 50}, {x: 740, y: 270, w: 60, h: 80, type: 'goal'}],
+        hazards: [{x: 0, y: 390, w: 800, h: 10, type: 'lava'}]
+    },
+    9: { // 9단계: 좌우 반전 디버프 지대
+        blocks: [{x: 0, y: 350, w: 150, h: 50}, {x: 150, y: 350, w: 50, h: 50, type: 'invert_trigger'}, {x: 280, y: 300, w: 80, h: 20}, {x: 440, y: 250, w: 80, h: 20}, {x: 600, y: 350, w: 200, h: 50}, {x: 740, y: 270, w: 60, h: 80, type: 'goal'}],
+        hazards: [{x: 200, y: 380, w: 400, h: 20, type: 'lava'}, {x: 310, y: 280, w: 20, h: 20, type: 'spike'}, {x: 470, y: 230, w: 20, h: 20, type: 'spike'}]
+    },
+    10: { // 10단계: 태초마을 강제 워프 낚시 최종장
+        blocks: [
+            {x: 0, y: 350, w: 150, h: 50}, 
+            {x: 250, y: 300, w: 100, h: 20}, 
+            {x: 450, y: 250, w: 100, h: 20}, 
+            {x: 650, y: 350, w: 150, h: 50},
+            {x: 720, y: 270, w: 60, h: 80, type: 'warp_goal'}, // 골인 직전 닿으면 대사 띄우고 1탄으로 추방시킴
+            {x: 680, y: 120, w: 100, h: 20, type: 'invisible', revealed: false}, // 진짜 탈출구로 가는 숨겨진 통로
+            {x: 740, y: 40, w: 60, h: 80, type: 'goal'} // 천장 구석에 숨어있는 진짜 최종 포탈
+        ],
+        hazards: [{x: 150, y: 380, w: 500, h: 20, type: 'lava'}]
+    }
+};
+
+let blocks = []; let hazards = [];
+
+function initStage(stg) {
+    if(stg > 10) {
+        alert("와... 이걸 다 깨네? 네가 이 게임의 마스터다.");
+        stage = 1; deaths = 0; stg = 1;
+    }
+    stage = stg;
+    document.getElementById("stage-num").innerText = stage;
+    document.getElementById("death-count").innerText = deaths;
+    
+    player.x = 50; player.y = stage === 7 ? 300 : 200;
+    player.vx = 0; player.vy = 0;
+    cameraX = 0;
+    isFlippedControls = false;
+    isGravityInverted = false;
+    statusText = "";
+    document.getElementById("status").innerText = "";
+    
+    blocks = JSON.parse(JSON.stringify(mapData[stage].blocks));
+    hazards = JSON.parse(JSON.stringify(mapData[stage].hazards));
+}
+
+window.addEventListener("keydown", (e) => { keys[e.key] = true; });
+window.addEventListener("keyup", (e) => { keys[e.key] = false; });
+
+function update() {
+    if (stage === 5) {
+        cameraX += 1.6;
+        if (player.x < cameraX) { deaths++; initStage(stage); return; }
+    }
+
+    // 6단계 순찰 몹 이동 및 충돌 판정 업뎃
+    hazards.forEach(h => {
+        if (h.type === 'chaser') {
+            h.x += h.vx;
+            if (Math.abs(h.x - h.startX) > h.range) h.vx *= -1;
+        }
+    });
+
+    let isIce = false;
+    blocks.forEach(b => {
+        if (b.type === 'ice' && player.x + player.width > b.x && player.x < b.x + b.w && player.y + player.height === b.y) {
+            isIce = true;
+        }
+    });
+
+    // 좌우 반전 상태 적용
+    let leftKey = isFlippedControls ? "ArrowRight" : "ArrowLeft";
+    let rightKey = isFlippedControls ? "ArrowLeft" : "ArrowRight";
+
+    if (isIce) {
+        if (keys[leftKey]) { player.vx -= 0.2; player.faceRight = false; }
+        if (keys[rightKey]) { player.vx += 0.2; player.faceRight = true; }
+        player.vx *= 0.98;
+    } else {
+        if (keys[leftKey]) { player.vx = -player.speed; player.faceRight = false; }
+        else if (keys[rightKey]) { player.vx = player.speed; player.faceRight = true; }
+        else player.vx *= 0.7;
+    }
+
+    // 중력 및 점프 역전 처리
+    let gravitySign = isGravityInverted ? -1 : 1;
+    if (keys["ArrowUp"] && player.grounded) {
+        player.vy = -player.jumpForce * gravitySign;
+        player.grounded = false;
+    }
+
+    player.vy += 0.5 * gravitySign;
+    player.x += player.vx;
+    player.y += player.vy;
+    player.grounded = false;
+
+    // 블록 충돌 로직
+    blocks.forEach(b => {
+        if (b.type === 'invisible') {
+            let condition = isGravityInverted ? 
+                (player.y <= b.y && player.y + player.vy >= b.y) : // 뒤집혔을 땐 바닥에 박아야 함
+                (player.y >= b.y + b.h && player.y + player.vy <= b.y + b.h);
+            if (!b.revealed && player.x + player.width > b.x && player.x < b.x + b.w && condition) {
+                b.revealed = true; player.vy = 0; return;
+            }
+            if (!b.revealed) return;
+        }
+
+        if (player.x + player.width > b.x && player.x < b.x + b.w && player.y + player.height > b.y && player.y < b.y + b.h) {
+            if (b.type === 'goal') { initStage(stage + 1); return; }
+            
+            // 7단계 중력 반전 트리거
+            if (b.type === 'gravity_trigger') { isGravityInverted = true; statusText = "중력 반전 활성화!"; }
+            // 9단계 좌우 반전 트리거
+            if (b.type === 'invert_trigger') { isFlippedControls = true; statusText = "좌우 방향키 반전 조작 디버프!"; }
+            
+            // 8단계 밟으면 꺼지는 타임 브릿지
+            if (b.type === 'timed_bridge') {
+                b.timer--;
+                if(b.timer <= 0) b.y = 9999; // 3초 뒤 증발
+            }
+            if (b.type === 'fake' || b.type === 'fake_floor') b.y += 12;
+
+            // 10단계 희망고문 태초마을 워프 포탈
+            if (b.type === 'warp_goal') {
+                deaths++;
+                alert("ㅋㅋㅋㅋㅋㅋㅋ 속았지? 1스테이지로 돌아가라.");
+                initStage(1);
+                return;
+            }
+
+            let overlapX = Math.min(player.x + player.width - b.x, b.x + b.w - player.x);
+            let overlapY = Math.min(player.y + player.height - b.y, b.y + b.h - player.y);
+
+            if (overlapX > overlapY) {
+                if (!isGravityInverted) {
+                    if (player.vy > 0 && player.y + player.height - player.vy <= b.y + 2) {
+                        player.y = b.y - player.height; player.vy = 0; player.grounded = true;
+                    } else if (player.vy < 0) { player.y = b.y + b.h; player.vy = 0; }
+                } else { // 중력 뒤집혔을 때 처리
+                    if (player.vy < 0 && player.y - player.vy >= b.y + b.h - 2) {
+                        player.y = b.y + b.h; player.vy = 0; player.grounded = true;
+                    } else if (player.vy > 0) { player.y = b.y - player.height; player.vy = 0; }
+                }
+            } else {
+                if (player.vx > 0) player.x = b.x - player.width;
+                else if (player.vx < 0) player.x = b.x + b.w;
+            }
+        }
+    });
+
+    // 위험물 충돌 = 사망
+    hazards.forEach(h => {
+        if (player.x + player.width > h.x && player.x < h.x + h.w && player.y + player.height > h.y && player.y < h.y + h.h) {
+            deaths++; initStage(stage);
+        }
+    });
+
+    document.getElementById("status").innerText = statusText;
+    if (player.y > canvas.height || player.y < -30) { deaths++; initStage(stage); }
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.translate(-cameraX, 0);
+
+    blocks.forEach(b => {
+        if (b.type === 'invisible' && !b.revealed) return;
+        if (b.type === 'ice') { drawIceBlock(b.x, b.y, b.w, b.h); }
+        else if (b.type === 'goal') { drawPortal(b.x, b.y, b.w, b.h, '#00ff66'); }
+        else if (b.type === 'warp_goal') { drawPortal(b.x, b.y, b.w, b.h, '#ff3333'); } // 사악한 가짜 골인
+        else if (b.type === 'gravity_trigger') { ctx.fillStyle = "#9b59b6"; ctx.fillRect(b.x, b.y, b.w, b.h); }
+        else if (b.type === 'invert_trigger') { ctx.fillStyle = "#e67e22"; ctx.fillRect(b.x, b.y, b.w, b.h); }
+        else if (b.type === 'timed_bridge') { ctx.fillStyle = b.timer < 60 ? "#e74c3c" : "#f1c40f"; ctx.fillRect(b.x, b.y, b.w, b.h); }
+        else {
+            ctx.fillStyle = b.type === 'fake' || b.type === 'fake_floor' ? "#5c3d2e" : "#34495e";
+            ctx.fillRect(b.x, b.y, b.w, b.h);
+        }
+    });
+
+    hazards.forEach(h => {
+        if (h.type === 'spike') { drawSpike(h.x, h.y, h.w, h.h, h.dir || 'up'); }
+        else if (h.type === 'fake_goal') { ctx.fillStyle = "#f1c40f"; ctx.beginPath(); ctx.arc(h.x+20, h.y+35, 20, 0, Math.PI*2); ctx.fill(); }
+        else if (h.type === 'chaser') { ctx.fillStyle = "#95a5a6"; ctx.fillRect(h.x, h.y, h.w, h.h); ctx.fillStyle = "#000"; ctx.fillRect(h.x+4, h.y+4, 4, 4); ctx.fillRect(h.x+14, h.y+4, 4, 4); } // 눈 달린 몹
+        else { ctx.fillStyle = "#e74c3c"; ctx.fillRect(h.x, h.y, h.w, h.h); }
+    });
+
+    drawPlayer(player.x, player.y, player.faceRight);
+    ctx.restore();
+}
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+initStage(stage);
+loop();
+</script>
+</body>
+</html>
